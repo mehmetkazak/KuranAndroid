@@ -6,6 +6,7 @@ venv/
 build/
 dist/
 *.spec
+!android/buildozer.spec
 .DS_Store
 
 # Büyük dosyalar (yeniden oluşturulabilir)
