@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Açık Kur'an — Offline</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<div class="app">
+  <!-- ═══ Top Bar ═══ -->
+  <div class="top-bar">
+    <button class="nav-toggle" id="menuToggle" title="Menü">☰</button>
+    <h1>Açık Kur'an</h1>
+    <span class="dim">Offline</span>
+    <select class="meal-select" id="mealSelect">
+      <option value="Diyanet">Diyanet</option>
+    </select>
+    <div class="search-box" style="position:relative">
+      <input type="text" id="searchInput" placeholder="Ara: 25/30 veya kelime (örn: rahman)" autocomplete="off">
+      <div class="search-results" id="searchResults"></div>
+      <button class="btn btn-primary btn-sm" id="searchBtn">Ara</button>
+    </div>
+    <button class="btn btn-green btn-sm" id="updateBtn">Veritabanını Güncelle</button>
+    <button class="nav-toggle" id="notebookToggle" title="Not Defterleri">📓</button>
+    <span class="status" id="statusText"></span>
+  </div>
+
+  <!-- ═══ Main ═══ -->
+  <div class="main">
+    <!-- ── Surah Panel ── -->
+    <div class="panel" id="surah-panel">
+      <div class="panel-header">Sureler (114)</div>
+      <div class="surah-filter">
+        <input type="text" id="surahFilter" placeholder="Sure ara...">
+      </div>
+      <div class="panel-body" id="surahList"></div>
+    </div>
+
+    <!-- ── Backdrop ── -->
+    <div class="backdrop" id="backdrop"></div>
+
+    <!-- ── Content ── -->
+    <div id="content-panel" class="panel" style="border-right:none">
+      <div class="content-header" id="contentHeader">
+        <h2 id="contentTitle">Sure seçin</h2>
+        <div class="sub" id="contentSub">Sol panelden bir sure seçin veya arama yapın.</div>
+      </div>
+      <div class="panel-body" id="ayahContainer">
+        <div class="nb-empty"> Sure seçin veya arama yapın.</div>
+      </div>
+    </div>
+
+    <!-- ── Notebook Panel ── -->
+    <div class="panel" id="notebook-panel">
+      <div class="panel-header">Not Defterleri</div>
+      <div class="nb-toolbar">
+        <button class="btn btn-green btn-sm" id="nbNewBtn">+ Yeni</button>
+        <button class="btn btn-ghost btn-sm" id="nbRefreshBtn">Yenile</button>
+        <button class="btn btn-red btn-sm" id="nbDeleteBtn">Sil</button>
+        <select id="nbSelect"></select>
+      </div>
+      <div style="padding:6px 8px;display:flex;gap:4px;border-bottom:1px solid var(--border)">
+        <input type="text" id="nbRenameInput" placeholder="Defter adını düzenle" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:6px;font-size:12px;outline:none">
+        <button class="btn btn-ghost btn-sm" id="nbRenameBtn">Kaydet ad</button>
+      </div>
+      <div style="padding:2px 8px;font-size:11px;color:var(--text-dim);border-bottom:1px solid var(--border)" id="nbExportInfo"></div>
+      <div class="panel-body" id="nbEntries"></div>
+    </div>
+  </div>
+
+  <!-- ═══ Mobile Tabs ═══ -->
+  <div class="mobile-tabs">
+    <div class="tab-bar">
+      <button class="tab-btn active" data-tab="content-panel">Ayetler</button>
+      <button class="tab-btn" data-tab="surah-panel">Sureler</button>
+      <button class="tab-btn" data-tab="notebook-panel">Notlar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<!-- Modal -->
+<div class="modal-overlay" id="modalOverlay" style="display:none">
+  <div class="modal">
+    <h3 id="modalTitle">Yeni Defter</h3>
+    <input type="text" id="modalInput" placeholder="Defter adı">
+    <div class="btn-row">
+      <button class="btn btn-ghost btn-sm" id="modalCancel">İptal</button>
+      <button class="btn btn-green btn-sm" id="modalOk">Oluştur</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════════
+   Açık Kur'an — Web SPA (Android-ready)
+   ═══════════════════════════════════════════════ */
+
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+
+// ── State ──
+let surahs = [];
+let currentSurah = null;
+let currentAuthor = 'Diyanet';
+let currentNotebookId = null;
+let allAuthors = [];
+let ayahCache = {};  // surah_id -> ayahs
+let wordsCache = {}; // ayah_id -> words
+let searchTimeout = null;
+let ayahIds = {};    // surah_id:ayah_number -> DB ayah_id (for words)
+
+// ── Toast ──
+function showToast(msg, ms=2000) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), ms);
+}
+
+// ── API ──
+async function api(path, opts={}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(`API ${r.status}`);
+  return r.json();
+}
+
+// ══════════ SURAHS ══════════
+async function loadSurahs() {
+  surahs = await api('/api/surahs');
+  renderSurahList(surahs);
+}
+
+function renderSurahList(list) {
+  const el = $('#surahList');
+  el.innerHTML = list.map(s => `
+    <div class="surah-item" data-id="${s.id}">
+      <div class="name">${s.id}. ${s.name_tr}</div>
+      <div class="meta">${s.meaning || ''} • ${s.ayah_count} ayet • Sayfa ${s.mushaf_page || '-'}</div>
+    </div>
+  `).join('');
+  el.querySelectorAll('.surah-item').forEach(item => {
+    item.onclick = () => selectSurah(parseInt(item.dataset.id));
+  });
+}
+
+$('#surahFilter').addEventListener('input', e => {
+  const q = e.target.value.toLowerCase().trim();
+  if (!q) return renderSurahList(surahs);
+  const filtered = surahs.filter(s =>
+    s.name_tr.toLowerCase().includes(q) ||
+    s.slug.toLowerCase().includes(q) ||
+    String(s.id).includes(q)
+  );
+  renderSurahList(filtered);
+});
+
+// ══════════ SURAH SELECT ══════════
+async function selectSurah(id) {
+  currentSurah = id;
+  const s = surahs.find(x => x.id === id);
+  // highlight active in sidebar
+  $$('.surah-item').forEach(el => el.classList.toggle('active', parseInt(el.dataset.id) === id));
+  // close mobile panel
+  closePanels();
+
+  $('#contentTitle').textContent = s ? `${s.id}. ${s.name_tr} — ${s.name_ar || ''}` : `${id}`;
+  $('#contentSub').textContent = s ? `${s.meaning || ''} • ${s.ayah_count} ayet • Sayfa ${s.mushaf_page || '-'}` : '';
+  $('#statusText').textContent = `${s ? s.name_tr : id} • ${currentAuthor}`;
+
+  const container = $('#ayahContainer');
+  container.innerHTML = '<div class="load-more">Yükleniyor...</div>';
+
+  try {
+    const ayahs = await api(`/api/surah/${id}/ayahs?author=${encodeURIComponent(currentAuthor)}`);
+    ayahCache[id] = ayahs;
+    // index ayah_id by surah:ayah for word lookup
+    ayahs.forEach(a => { ayahIds[`${id}:${a.ayah_number}`] = a.id; });
+    renderAyahs(ayahs, id);
+  } catch(e) {
+    container.innerHTML = `<div class="nb-empty">Hata: ${e.message}</div>`;
+  }
+}
+
+function renderAyahs(ayahs, surahId, highlight=null) {
+  const container = $('#ayahContainer');
+  container.innerHTML = '';
+  ayahs.forEach(a => {
+    container.appendChild(createAyahCard(a, surahId, a.ayah_number === highlight));
+  });
+}
+
+function createAyahCard(a, surahId, highlight=false) {
+  const div = document.createElement('div');
+  div.className = 'ayah-card' + (highlight ? ' highlight' : '');
+  const s = surahs.find(x => x.id === surahId);
+  const name = s ? s.name_tr : surahId;
+  div.innerHTML = `
+    <div class="ref">${name} ${surahId}:${a.ayah_number}</div>
+    <div class="arabic">${a.arabic || ''}</div>
+    ${a.transcription ? `<div class="transcription">${a.transcription}</div>` : ''}
+    ${a.diyanet_text ? `<div class="translation">"${a.diyanet_text}"</div>` : ''}
+    ${a.footnotes ? `<div class="footnotes">${a.footnotes}</div>` : ''}
+    <div class="source">Kaynak: https://acikkuran.com/${surahId}/${a.ayah_number} • Diyanet İşleri</div>
+    <div class="btn-row">
+      <button class="btn btn-ghost btn-sm copy-btn">Kopyala</button>
+      <button class="btn btn-green btn-sm add-nb-btn">Not defterine ekle ▾</button>
+      <button class="btn btn-purple btn-sm words-btn">Kelime Meali ▾</button>
+      <button class="btn btn-sm play-btn" style="background:var(--purple);color:#fff">▶ Dinle</button>
+      <span class="status-msg"></span>
+    </div>
+    <div class="words-container"></div>
+    <div class="audio-bar-container"></div>
+  `;
+
+  // Copy
+  div.querySelector('.copy-btn').onclick = () => {
+    const txt = formatClipboard(a.arabic, a.transcription, a.diyanet_text, name, surahId, a.ayah_number);
+    navigator.clipboard.writeText(txt).then(() => {
+      div.querySelector('.status-msg').textContent = 'Kopyalandı!';
+      setTimeout(() => div.querySelector('.status-msg').textContent = '', 1500);
+    }).catch(() => {
+      // fallback
+      const ta = document.createElement('textarea');
+      ta.value = txt; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); document.body.removeChild(ta);
+      div.querySelector('.status-msg').textContent = 'Kopyalandı!';
+      setTimeout(() => div.querySelector('.status-msg').textContent = '', 1500);
+    });
+  };
+
+  // Add to notebook
+  div.querySelector('.add-nb-btn').onclick = async () => {
+    if (!currentNotebookId) {
+      showToast('Önce bir not defteri seçin');
+      return;
+    }
+    // fetch words
+    const ayahId = ayahIds[`${surahId}:${a.ayah_number}`];
+    let words = [];
+    if (ayahId) {
+      try { words = await api(`/api/words/${ayahId}`); } catch(e) {}
+    }
+    const entry = {
+      ref: `${surahId}:${a.ayah_number}`,
+      surah_id: surahId,
+      ayah_number: a.ayah_number,
+      surah_name: name,
+      arabic: a.arabic,
+      transcription: a.transcription,
+      translation: a.diyanet_text,
+      source: `https://acikkuran.com/${surahId}/${a.ayah_number}`,
+      note: '',
+      words: words.map(w => ({
+        arabic: w.arabic || '', translit: w.translit || '',
+        meaning: w.meaning || '', root: w.root || '', position: w.position
+      }))
+    };
+    try {
+      await api(`/api/notebooks/${currentNotebookId}/entries`, {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(entry)
+      });
+      div.querySelector('.status-msg').textContent = 'Deftere eklendi!';
+      setTimeout(() => div.querySelector('.status-msg').textContent = '', 1500);
+      loadNotebookEntries();
+    } catch(e) {
+      showToast('Ekleme hatası: ' + e.message);
+    }
+  };
+
+  // Words toggle
+  div.querySelector('.words-btn').onclick = async () => {
+    const wc = div.querySelector('.words-container');
+    if (wc.children.length > 0) { wc.innerHTML = ''; return; }
+    const ayahId = ayahIds[`${surahId}:${a.ayah_number}`];
+    if (!ayahId) { showToast('Ayet ID bulunamadı'); return; }
+    let words;
+    if (wordsCache[ayahId]) {
+      words = wordsCache[ayahId];
+    } else {
+      try {
+        words = await api(`/api/words/${ayahId}`);
+        wordsCache[ayahId] = words;
+      } catch(e) { words = []; }
+    }
+    if (!words.length) { showToast('Kelime meali yok'); return; }
+    wc.innerHTML = `<div class="words-table">
+      <div class="hdr"><span>Kelime</span><span>Okunuş</span><span>Anlam</span><span>Kök</span></div>
+      ${words.map(w => `<div class="row">
+        <span>${w.arabic || ''}</span>
+        <span>${w.translit || ''}</span>
+        <span>${w.meaning || ''}</span>
+        <span style="color:var(--text-faint)">${w.root || ''}</span>
+      </div>`).join('')}
+    </div>`;
+  };
+
+  // Audio play
+  div.querySelector('.play-btn').onclick = async () => {
+    const btn = div.querySelector('.play-btn');
+    const audioContainer = div.querySelector('.audio-bar-container');
+    // stop if playing
+    const existing = audioContainer.querySelector('audio');
+    if (existing) { existing.pause(); existing.remove(); btn.textContent = '▶ Dinle'; return; }
+
+    btn.textContent = '⏳';
+    btn.disabled = true;
+    try {
+      // check/download
+      let st = await api(`/api/audio/ayah/${surahId}/${a.ayah_number}/status`);
+      if (!st.available) {
+        await api(`/api/audio/ayah/${surahId}/${a.ayah_number}/download`, {method:'POST'});
+        // poll until ready (max 15s)
+        for (let i=0; i<30; i++) {
+          await new Promise(r => setTimeout(r, 500));
+          st = await api(`/api/audio/ayah/${surahId}/${a.ayah_number}/status`);
+          if (st.available) break;
+        }
+      }
+      if (!st.available) {
+        btn.textContent = '▶ Dinle'; btn.disabled = false;
+        showToast('Ses indirilemedi'); return;
+      }
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.src = `/audio/${String(surahId).padStart(3,'0')}${String(a.ayah_number).padStart(3,'0')}.mp3`;
+      audioContainer.innerHTML = '';
+      audioContainer.appendChild(audio);
+      audio.play();
+      btn.textContent = '⏹ Durdur'; btn.disabled = false;
+      audio.onended = () => { btn.textContent = '▶ Dinle'; audioContainer.innerHTML = ''; };
+    } catch(e) {
+      btn.textContent = '▶ Dinle'; btn.disabled = false;
+      showToast('Ses hatası: ' + e.message);
+    }
+  };
+
+  return div;
+}
+
+function formatClipboard(arabic, transcription, translation, name, sid, ano) {
+  const lines = [];
+  if (arabic) lines.push(arabic);
+  if (transcription) lines.push(transcription);
+  lines.push(`"${translation || ''}" (${name} ${sid}:${ano} - Diyanet İşleri)`);
+  lines.push(`Kaynak: https://acikkuran.com/${sid}/${ano} - Açık Kur'an CC BY-NC-SA 4.0`);
+  return lines.join('\n');
+}
+
+// ══════════ SEARCH ══════════
+$('#searchInput').addEventListener('input', e => {
+  clearTimeout(searchTimeout);
+  const q = e.target.value.trim();
+  if (q.length < 2) { $('#searchResults').classList.remove('show'); return; }
+  // surah:ayah pattern — no live results
+  if (/^\d{1,3}\s*[\/:.,\-]\s*\d{1,3}$/.test(q)) {
+    $('#searchResults').classList.remove('show');
+    return;
+  }
+  searchTimeout = setTimeout(() => doLiveSearch(q), 500);
+});
+
+$('#searchInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { doSearch(); }
+});
+
+$('#searchBtn').addEventListener('click', doSearch);
+
+async function doLiveSearch(q) {
+  try {
+    const rows = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    const el = $('#searchResults');
+    if (!rows.length) { el.classList.remove('show'); return; }
+    el.innerHTML = rows.slice(0,8).map(r => {
+      const snip = (r.translation || '').substring(0,60);
+      return `<div class="search-result-item" data-sid="${r.surah_id}" data-ano="${r.ayah_number}">
+        <span class="sr-ref">${r.name_tr || ''} ${r.surah_id}:${r.ayah_number}</span>
+        <div class="sr-snippet">${snip}</div>
+      </div>`;
+    }).join('') + `<div class="search-result-item" style="text-align:center;color:var(--text-faint)" onclick="document.getElementById('searchResults').classList.remove('show')">Kapat</div>`;
+    el.querySelectorAll('.search-result-item[data-sid]').forEach(item => {
+      item.onclick = () => {
+        el.classList.remove('show');
+        openAyah(parseInt(item.dataset.sid), parseInt(item.dataset.ano));
+      };
+    });
+    el.classList.add('show');
+  } catch(e) {}
+}
+
+async function doSearch() {
+  const q = $('#searchInput').value.trim();
+  if (!q) return;
+  $('#searchResults').classList.remove('show');
+  try {
+    const rows = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    if (!rows.length) { showToast('Sonuç bulunamadı'); return; }
+    openAyah(rows[0].surah_id, rows[0].ayah_number);
+    // show other results as extra cards
+    if (rows.length > 1) {
+      renderSearchExtras(rows.slice(1));
+    }
+  } catch(e) { showToast('Arama hatası'); }
+}
+
+function renderSearchExtras(rows) {
+  const container = $('#ayahContainer');
+  rows.forEach(r => {
+    const div = document.createElement('div');
+    div.className = 'ayah-card';
+    div.style.borderColor = 'var(--blue)';
+    div.innerHTML = `
+      <div class="ref" style="cursor:pointer;color:var(--blue)">${r.name_tr || ''} ${r.surah_id}:${r.ayah_number}</div>
+      <div class="arabic">${r.arabic || ''}</div>
+      <div class="translation">${r.translation || ''}</div>
+    `;
+    div.querySelector('.ref').onclick = () => openAyah(r.surah_id, r.ayah_number);
+    container.appendChild(div);
+  });
+}
+
+async function openAyah(sid, ano) {
+  currentSurah = sid;
+  $$('.surah-item').forEach(el => el.classList.toggle('active', parseInt(el.dataset.id) === sid));
+  closePanels();
+  const s = surahs.find(x => x.id === sid);
+  $('#contentTitle').textContent = `Arama — ${s ? s.name_tr : sid} ${sid}:${ano}`;
+  $('#contentSub').textContent = `Kaynak: https://acikkuran.com/${sid}/${ano}`;
+  $('#statusText').textContent = `${sid}:${ano} • ${currentAuthor}`;
+
+  const container = $('#ayahContainer');
+  container.innerHTML = '<div class="load-more">Yükleniyor...</div>';
+
+  try {
+    const a = await api(`/api/ayah/${sid}/${ano}?author=${encodeURIComponent(currentAuthor)}`);
+    if (!a || a.error) { container.innerHTML = `<div class="nb-empty">Ayet bulunamadı</div>`; return; }
+    ayahIds[`${sid}:${ano}`] = a.id;
+    container.innerHTML = '';
+    container.appendChild(createAyahCard(a, sid, true));
+    // "load all" button
+    const more = document.createElement('div');
+    more.className = 'load-more';
+    const sData = surahs.find(x => x.id === sid);
+    more.innerHTML = `<p>Tüm ${sData ? sData.name_tr : sid} suresini görmek ister misin? (${sData ? sData.ayah_count : '?'} ayet)</p>
+      <button class="btn btn-ghost" style="margin-top:8px" onclick="selectSurah(${sid})">Tüm sureyi yükle</button>`;
+    container.appendChild(more);
+  } catch(e) {
+    container.innerHTML = `<div class="nb-empty">Hata: ${e.message}</div>`;
+  }
+}
+
+// ══════════ AUTHORS ══════════
+async function loadAuthors() {
+  allAuthors = await api('/api/authors');
+  const sel = $('#mealSelect');
+  sel.innerHTML = allAuthors.map(a => `<option value="${a}">${a}</option>`).join('');
+  sel.value = currentAuthor;
+}
+
+$('#mealSelect').addEventListener('change', e => {
+  currentAuthor = e.target.value;
+  if (currentSurah) selectSurah(currentSurah);
+});
+
+// ══════════ NOTEBOOKS ══════════
+async function loadNotebooks() {
+  const nbs = await api('/api/notebooks');
+  const sel = $('#nbSelect');
+  sel.innerHTML = nbs.map(n => `<option value="${n.id}">${n.title} (${n.id})</option>`).join('');
+  if (nbs.length && !currentNotebookId) {
+    currentNotebookId = nbs[0].id;
+  }
+  if (currentNotebookId && nbs.find(n => n.id === currentNotebookId)) {
+    sel.value = currentNotebookId;
+  } else if (nbs.length) {
+    currentNotebookId = nbs[0].id;
+  } else {
+    currentNotebookId = null;
+  }
+  if (currentNotebookId) {
+    const nb = nbs.find(n => n.id === currentNotebookId);
+    if (nb) {
+      $('#nbRenameInput').value = nb.title;
+      $('#nbExportInfo').textContent = `Oluşturulma: ${nb.created_at || ''} • ${nb.entries ? nb.entries.length : 0} ayet`;
+    }
+    loadNotebookEntries();
+  } else {
+    $('#nbEntries').innerHTML = '<div class="nb-empty">Henüz defter yok. + Yeni ile oluştur.</div>';
+    $('#nbExportInfo').textContent = '';
+  }
+}
+
+$('#nbSelect').addEventListener('change', e => {
+  currentNotebookId = e.target.value;
+  loadNotebooks();
+});
+
+async function loadNotebookEntries() {
+  if (!currentNotebookId) return;
+  const el = $('#nbEntries');
+  try {
+    const nb = await api(`/api/notebooks/${currentNotebookId}`);
+    if (!nb || !nb.entries || !nb.entries.length) {
+      el.innerHTML = '<div class="nb-empty">Bu defter boş. Ayet kartından "Not defterine ekle" ile ekle.</div>';
+      return;
+    }
+    el.innerHTML = nb.entries.map((e, idx) => {
+      const wordsSummary = (e.words || []).slice(0,4).map(w => `${w.arabic}=${w.meaning}`).join(' • ');
+      const moreWords = (e.words || []).length > 4 ? ` (+${e.words.length - 4} daha)` : '';
+      return `<div class="nb-entry" data-idx="${idx}">
+        <div class="nb-ref">${e.ref || ''} • ${e.surah_name || ''} (tıkla: aç)</div>
+        <div class="nb-arabic">${e.arabic || ''}</div>
+        <div class="nb-translation">"${e.translation || ''}"</div>
+        ${wordsSummary ? `<div class="nb-words-summary">Kelime: ${wordsSummary}${moreWords}</div>` : ''}
+        ${e.note ? `<div class="nb-note">Not: ${e.note}</div>` : ''}
+        <input class="nb-note-input" placeholder="Not ekle..." value="${(e.note || '').replace(/"/g, '&quot;')}">
+        <div class="nb-actions">
+          <button class="btn btn-ghost btn-sm nb-save-note">Notu kaydet</button>
+          <button class="btn btn-ghost btn-sm nb-copy-btn">Kopyala</button>
+          <button class="btn btn-red btn-sm nb-del-btn">Sil</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    el.querySelectorAll('.nb-entry').forEach(entry => {
+      const idx = parseInt(entry.dataset.idx);
+      const data = nb.entries[idx];
+
+      // Click to open ayah
+      entry.onclick = (ev) => {
+        if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'BUTTON') return;
+        if (data.surah_id && data.ayah_number) openAyah(data.surah_id, data.ayah_number);
+      };
+      entry.style.cursor = 'pointer';
+
+      // Save note
+      entry.querySelector('.nb-save-note').onclick = async (ev) => {
+        ev.stopPropagation();
+        const note = entry.querySelector('.nb-note-input').value;
+        await api(`/api/notebooks/${currentNotebookId}/entries/${idx}/note`, {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({note})
+        });
+        showToast('Not kaydedildi');
+        loadNotebookEntries();
+      };
+
+      // Copy
+      entry.querySelector('.nb-copy-btn').onclick = (ev) => {
+        ev.stopPropagation();
+        const txt = formatClipboard(data.arabic, data.transcription, data.translation, data.surah_name, data.surah_id, data.ayah_number);
+        navigator.clipboard.writeText(txt).then(() => showToast('Kopyalandı!'));
+      };
+
+      // Delete
+      entry.querySelector('.nb-del-btn').onclick = async (ev) => {
+        ev.stopPropagation();
+        await api(`/api/notebooks/${currentNotebookId}/entries/${idx}`, {method:'DELETE'});
+        showToast('Silindi');
+        loadNotebookEntries();
+      };
+    });
+  } catch(e) {
+    el.innerHTML = `<div class="nb-empty">Hata: ${e.message}</div>`;
+  }
+}
+
+// New notebook
+$('#nbNewBtn').onclick = () => {
+  $('#modalOverlay').style.display = 'flex';
+  $('#modalInput').value = '';
+  $('#modalInput').focus();
+};
+
+$('#modalCancel').onclick = () => { $('#modalOverlay').style.display = 'none'; };
+$('#modalOk').onclick = async () => {
+  const title = $('#modalInput').value.trim() || 'Genel';
+  await api('/api/notebooks', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({title})
+  });
+  $('#modalOverlay').style.display = 'none';
+  showToast('Defter oluşturuldu');
+  await loadNotebooks();
+};
+
+// Delete notebook
+$('#nbDeleteBtn').onclick = async () => {
+  if (!currentNotebookId) return;
+  if (!confirm('Bu defteri silmek istediğinize emin misiniz?')) return;
+  await api(`/api/notebooks/${currentNotebookId}`, {method:'DELETE'});
+  currentNotebookId = null;
+  showToast('Defter silindi');
+  loadNotebooks();
+};
+
+// Rename
+$('#nbRenameBtn').onclick = async () => {
+  if (!currentNotebookId) return;
+  const title = $('#nbRenameInput').value.trim();
+  if (!title) return;
+  await api(`/api/notebooks/${currentNotebookId}/rename`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({title})
+  });
+  showToast('İsim güncellendi');
+  loadNotebooks();
+};
+
+// Refresh
+$('#nbRefreshBtn').onclick = loadNotebooks;
+
+// ══════════ UPDATE DB ══════════
+$('#updateBtn').onclick = async () => {
+  if (!confirm('Veritabanı internetten yeniden indirilecek (~15-25 dk). Devam edilsin mi?')) return;
+  $('#updateBtn').disabled = true;
+  $('#updateBtn').textContent = 'İndiriliyor...';
+  $('#statusText').textContent = 'Veritabanı güncelleniyor...';
+  try {
+    await api('/api/update', {method:'POST'});
+    // poll status
+    showToast('Güncelleme başlatıldı. Tarayıcıda açık tutun.', 5000);
+  } catch(e) {
+    showToast('Güncelleme hatası');
+  } finally {
+    $('#updateBtn').disabled = false;
+    $('#updateBtn').textContent = 'Veritabanını Güncelle';
+  }
+};
+
+// ══════════ MOBILE ══════════
+function closePanels() {
+  $('#surah-panel').classList.remove('open');
+  $('#notebook-panel').classList.remove('open');
+  $('#backdrop').classList.remove('show');
+}
+
+$('#menuToggle').onclick = () => {
+  $('#surah-panel').classList.toggle('open');
+  $('#notebook-panel').classList.remove('open');
+  $('#backdrop').classList.toggle('show', $('#surah-panel').classList.contains('open'));
+};
+
+$('#notebookToggle').onclick = () => {
+  $('#notebook-panel').classList.toggle('open');
+  $('#surah-panel').classList.remove('open');
+  $('#backdrop').classList.toggle('show', $('#notebook-panel').classList.contains('open'));
+};
+
+$('#backdrop').onclick = closePanels;
+
+// Mobile tabs
+$$('.tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    $$('.tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const target = btn.dataset.tab;
+    if (target === 'surah-panel') {
+      $('#surah-panel').classList.add('open');
+      $('#notebook-panel').classList.remove('open');
+    } else if (target === 'notebook-panel') {
+      $('#notebook-panel').classList.add('open');
+      $('#surah-panel').classList.remove('open');
+    } else {
+      closePanels();
+    }
+  };
+});
+
+// Close search on outside click
+document.addEventListener('click', e => {
+  if (!e.target.closest('.search-box')) {
+    $('#searchResults').classList.remove('show');
+  }
+});
+
+// ══════════ INIT ══════════
+async function init() {
+  await Promise.all([loadSurahs(), loadAuthors(), loadNotebooks()]);
+  // Select first surah
+  if (surahs.length) selectSurah(1);
+}
+
+init().catch(e => {
+  console.error('Init error:', e);
+  $('#contentTitle').textContent = 'Hata';
+  $('#contentSub').textContent = e.message;
+});
+</script>
+</body>
+</html>

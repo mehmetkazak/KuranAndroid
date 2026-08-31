@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+build/
+dist/
+*.spec
+.DS_Store
+
+# Büyük dosyalar (yeniden oluşturulabilir)
+data/quran.db
+data/quran.db-wal
+data/quran.db-shm
+data/audios/
+data/notebooks/
+
+# Freebuff
+.freebuff/
+
+# Build outputs
+android/bin/
+android/build/
+android/.buildozer/
+*.apk

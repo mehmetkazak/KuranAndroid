@@ -1,0 +1,7 @@
+flask>=3.0
+requests>=2.32
+# Optional: desktop mode (only needed for app/main.py)
+# customtkinter==6.0.0
+# pygame>=2.5
+# darkdetect
+# packaging
